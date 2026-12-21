@@ -19,12 +19,61 @@ import {
   Search,
   FileDown,
   FileSpreadsheet,
+  Upload,
+  Image as ImageIcon,
+  ExternalLink,
 } from 'lucide-react';
 
 const NAMA_BULAN = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
   'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
 ];
+
+const MAX_UPLOAD_MB = 10;
+
+// Helper: Kompres gambar otomatis di browser (HTML5 Canvas) sebelum upload ke Supabase
+const compressImage = (file, maxWidth = 1200, quality = 0.75) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.readAsDataURL(file);
+    reader.onload = (event) => {
+      const img = new window.Image();
+      img.src = event.target.result;
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        let { width, height } = img;
+        if (width > maxWidth) {
+          height = Math.round((height * maxWidth) / width);
+          width = maxWidth;
+        }
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        canvas.toBlob(
+          (blob) => {
+            if (blob) {
+              resolve(blob);
+            } else {
+              reject(new Error('Gagal mengompres gambar.'));
+            }
+          },
+          'image/jpeg',
+          quality
+        );
+      };
+      img.onerror = () => reject(new Error('File gambar tidak dapat dibaca.'));
+    };
+    reader.onerror = () => reject(new Error('Gagal membaca file.'));
+  });
+
+// Helper: Ambil path file dari public URL Supabase Storage untuk keperluan hapus
+const getStoragePathFromUrl = (url) => {
+  if (!url) return null;
+  const marker = '/object/public/receipts/';
+  const idx = url.indexOf(marker);
+  return idx !== -1 ? url.slice(idx + marker.length) : null;
+};
 
 export default function Dashboard({ session }) {
   const userId = session?.user?.id;
@@ -68,6 +117,7 @@ export default function Dashboard({ session }) {
   const [txAmount, setTxAmount] = useState('');
   const [txNote, setTxNote] = useState('');
   const [txDate, setTxDate] = useState(now.toISOString().split('T')[0]);
+  const [txReceiptFile, setTxReceiptFile] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
   // State form budget
@@ -92,7 +142,11 @@ export default function Dashboard({ session }) {
   const [editTxAmount, setEditTxAmount] = useState('');
   const [editTxDate, setEditTxDate] = useState('');
   const [editTxNote, setEditTxNote] = useState('');
+  const [editTxReceiptFile, setEditTxReceiptFile] = useState(null);
   const [savingEdit, setSavingEdit] = useState(false);
+
+  // State Modal Preview Bukti Transaksi (Lightbox)
+  const [previewReceiptUrl, setPreviewReceiptUrl] = useState(null);
 
   const fetchAllData = async () => {
     setLoading(true);
@@ -136,7 +190,6 @@ export default function Dashboard({ session }) {
     fetchAllData();
   }, [selectedMonth, selectedYear]);
 
-  // Auto-select dropdown dompet di form transaksi saat dompet aktif berubah
   useEffect(() => {
     if (selectedWalletId) {
       setTxWalletId(selectedWalletId);
@@ -150,6 +203,7 @@ export default function Dashboard({ session }) {
         setIsWalletSearchOpen((prev) => !prev);
       } else if (e.key === 'Escape') {
         setIsWalletSearchOpen(false);
+        setPreviewReceiptUrl(null);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -176,7 +230,6 @@ export default function Dashboard({ session }) {
     w.name.toLowerCase().includes(walletSearchQuery.trim().toLowerCase())
   );
 
-  // Helper hitung saldo per dompet (mendukung transfer antar dompet)
   const getWalletBalance = (wallet) => {
     const masuk = transactions
       .filter((t) => t.wallet_id === wallet.id && t.type === 'income')
@@ -194,7 +247,6 @@ export default function Dashboard({ session }) {
     return Number(wallet.initial_balance) + masuk - keluar + transferMasuk - transferKeluar;
   };
 
-  // Filter transaksi sesuai bulan & tahun
   const monthlyTransactionsAll = transactions.filter((t) => {
     const d = new Date(t.transaction_date);
     return d.getMonth() + 1 === Number(selectedMonth) && d.getFullYear() === Number(selectedYear);
@@ -247,6 +299,43 @@ export default function Dashboard({ session }) {
     ? filteredHistoryTransactions
     : filteredHistoryTransactions.slice(0, 3);
 
+  // Validasi & pemilihan file bukti
+  const handleSelectReceiptFile = (e, setter) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (!['image/png', 'image/jpeg', 'image/jpg'].includes(file.type)) {
+      alert('Format file harus PNG atau JPEG.');
+      e.target.value = '';
+      return;
+    }
+
+    if (file.size > MAX_UPLOAD_MB * 1024 * 1024) {
+      alert(`Ukuran file maksimal ${MAX_UPLOAD_MB} MB.`);
+      e.target.value = '';
+      return;
+    }
+
+    setter(file);
+  };
+
+  // Kompres & Upload bukti ke Supabase Storage
+  const uploadReceiptToStorage = async (file) => {
+    const compressedBlob = await compressImage(file);
+    const filePath = `${userId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
+
+    const { error: uploadError } = await supabase.storage
+      .from('receipts')
+      .upload(filePath, compressedBlob, { contentType: 'image/jpeg' });
+
+    if (uploadError) {
+      throw new Error(uploadError.message);
+    }
+
+    const { data } = supabase.storage.from('receipts').getPublicUrl(filePath);
+    return data.publicUrl;
+  };
+
   // Handlers
   const handleAddWallet = async (e) => {
     e.preventDefault();
@@ -273,7 +362,6 @@ export default function Dashboard({ session }) {
     }
   };
 
-  // Helper: Ambil ID kategori yang sudah ada, atau buat baru jika memilih "__custom__"
   const getOrCreateCategory = async (selectedId, customName, type) => {
     if (selectedId !== '__custom__') return selectedId;
 
@@ -288,7 +376,6 @@ export default function Dashboard({ session }) {
     );
     if (existing) return existing.id;
 
-    // Insert kategori baru ke Supabase
     const { data, error } = await supabase
       .from('categories')
       .insert({ name: cleanName, type })
@@ -330,6 +417,17 @@ export default function Dashboard({ session }) {
       }
     }
 
+    let receiptUrl = null;
+    if (txReceiptFile) {
+      try {
+        receiptUrl = await uploadReceiptToStorage(txReceiptFile);
+      } catch (err) {
+        alert(`Gagal upload bukti: ${err.message}`);
+        setSubmitting(false);
+        return;
+      }
+    }
+
     const payload = {
       user_id: userId,
       wallet_id: txWalletId,
@@ -339,6 +437,7 @@ export default function Dashboard({ session }) {
       amount: Number(txAmount),
       note: txNote.trim(),
       transaction_date: txDate,
+      receipt_url: receiptUrl,
     };
 
     const { error } = await supabase.from('transactions').insert(payload);
@@ -349,15 +448,24 @@ export default function Dashboard({ session }) {
       setTxAmount('');
       setTxNote('');
       setTxCustomCat('');
+      setTxReceiptFile(null);
       if (txCategoryId === '__custom__') setTxCategoryId(finalCategoryId);
       fetchAllData();
     }
     setSubmitting(false);
   };
 
-  const handleDeleteTransaction = async (id) => {
-    const { error } = await supabase.from('transactions').delete().eq('id', id);
-    if (!error) fetchAllData();
+  const handleDeleteTransaction = async (tx) => {
+    const { error } = await supabase.from('transactions').delete().eq('id', tx.id);
+    if (!error) {
+      if (tx.receipt_url) {
+        const path = getStoragePathFromUrl(tx.receipt_url);
+        if (path) {
+          await supabase.storage.from('receipts').remove([path]);
+        }
+      }
+      fetchAllData();
+    }
   };
 
   // --- EDIT DOMPET ---
@@ -400,6 +508,7 @@ export default function Dashboard({ session }) {
     setEditTxAmount(String(tx.amount));
     setEditTxDate(tx.transaction_date);
     setEditTxNote(tx.note || '');
+    setEditTxReceiptFile(null);
   };
 
   const handleUpdateTransaction = async (e) => {
@@ -421,6 +530,24 @@ export default function Dashboard({ session }) {
     }
 
     setSavingEdit(true);
+
+    let updatedReceiptUrl = editingTx.receipt_url || null;
+    if (editTxReceiptFile) {
+      try {
+        updatedReceiptUrl = await uploadReceiptToStorage(editTxReceiptFile);
+        if (editingTx.receipt_url) {
+          const oldPath = getStoragePathFromUrl(editingTx.receipt_url);
+          if (oldPath) {
+            await supabase.storage.from('receipts').remove([oldPath]);
+          }
+        }
+      } catch (err) {
+        alert(`Gagal upload bukti baru: ${err.message}`);
+        setSavingEdit(false);
+        return;
+      }
+    }
+
     const { error } = await supabase
       .from('transactions')
       .update({
@@ -431,6 +558,7 @@ export default function Dashboard({ session }) {
         amount: Number(editTxAmount),
         note: editTxNote.trim(),
         transaction_date: editTxDate,
+        receipt_url: updatedReceiptUrl,
       })
       .eq('id', editingTx.id);
 
@@ -438,6 +566,7 @@ export default function Dashboard({ session }) {
       alert(`Gagal memperbarui transaksi: ${error.message}`);
     } else {
       setEditingTx(null);
+      setEditTxReceiptFile(null);
       fetchAllData();
     }
     setSavingEdit(false);
@@ -529,7 +658,6 @@ export default function Dashboard({ session }) {
           </div>
 
           <div className="flex items-center gap-3">
-            {/* Tombol Quick Search Dompet (Command Palette) */}
             <button
               type="button"
               onClick={() => {
@@ -543,7 +671,6 @@ export default function Dashboard({ session }) {
               <span className="hidden sm:inline">Cari Dompet</span>
             </button>
 
-            {/* Filter Bulan & Tahun */}
             <select
               value={selectedMonth}
               onChange={(e) => setSelectedMonth(Number(e.target.value))}
@@ -609,7 +736,7 @@ export default function Dashboard({ session }) {
           </div>
         </section>
 
-        {/* Baris Analitik: Grafik Recharts + Anggaran Bulanan */}
+        {/* Baris Analitik */}
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <ExpenseChart transactions={chartTransactions} />
 
@@ -711,13 +838,12 @@ export default function Dashboard({ session }) {
           </div>
         </section>
 
-        {/* Konten Utama: Dompet, Form Transaksi, Riwayat */}
+        {/* Konten Utama */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <section className="bg-[#FBF9F5] p-5 rounded-2xl border border-[#D6C7B2] shadow-sm h-fit">
             <h3 className="text-lg font-bold mb-4">Dompet Saya</h3>
 
             <ul className="space-y-2 mb-5">
-              {/* Opsi Global: Semua Dompet */}
               <li
                 onClick={() => setSelectedWalletId(null)}
                 className={`flex items-center justify-between p-3 rounded-xl cursor-pointer transition-all ${
@@ -742,7 +868,6 @@ export default function Dashboard({ session }) {
                 )}
               </li>
 
-              {/* Daftar Dompet */}
               {wallets.length === 0 ? (
                 <li className="text-sm text-[#52607A] pt-2">Belum ada dompet.</li>
               ) : (
@@ -931,6 +1056,41 @@ export default function Dashboard({ session }) {
                     placeholder="Catatan (opsional)"
                     className="w-full px-3 py-2 text-sm bg-white border border-[#D6C7B2] rounded-lg"
                   />
+
+                  {/* Upload Bukti Opsional (PNG/JPEG, Auto-Compress) */}
+                  <div className="sm:col-span-2">
+                    {txReceiptFile ? (
+                      <div className="flex items-center justify-between gap-2 px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800">
+                        <span className="flex items-center gap-2 truncate">
+                          <ImageIcon size={15} className="shrink-0 text-emerald-600" />
+                          <span className="truncate font-medium">{txReceiptFile.name}</span>
+                          <span className="text-emerald-600/80 shrink-0">
+                            ({(txReceiptFile.size / 1024 / 1024).toFixed(2)} MB — otomatis dikompres)
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setTxReceiptFile(null)}
+                          className="text-rose-500 hover:text-rose-700 p-0.5 cursor-pointer shrink-0"
+                          title="Batalkan file"
+                        >
+                          <X size={16} />
+                        </button>
+                      </div>
+                    ) : (
+                      <label className="flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#52607A] bg-white border border-dashed border-[#D6C7B2] hover:border-[#C6A75E] hover:text-[#1F2A44] rounded-lg cursor-pointer transition-colors">
+                        <Upload size={14} className="text-[#C6A75E]" />
+                        <span>Upload Bukti / Struk (Opsional — PNG/JPG, maks {MAX_UPLOAD_MB} MB)</span>
+                        <input
+                          type="file"
+                          accept="image/png, image/jpeg"
+                          onChange={(e) => handleSelectReceiptFile(e, setTxReceiptFile)}
+                          className="hidden"
+                        />
+                      </label>
+                    )}
+                  </div>
+
                   <div className="sm:col-span-2">
                     <button
                       type="submit"
@@ -992,7 +1152,6 @@ export default function Dashboard({ session }) {
                 </div>
               </div>
 
-              {/* Bar Pencarian & Filter Tipe */}
               <div className="flex flex-col sm:flex-row gap-2 mb-4">
                 <div className="relative flex-1">
                   <Search
@@ -1082,11 +1241,20 @@ export default function Dashboard({ session }) {
                               {t.note || 'Tanpa catatan'} — {t.transaction_date}
                             </p>
                           </div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-1.5 sm:gap-2">
                             <span className={`font-bold text-sm mr-1 ${amountClass}`}>
                               {prefix}
                               {formatRupiah(t.amount)}
                             </span>
+                            {t.receipt_url && (
+                              <button
+                                onClick={() => setPreviewReceiptUrl(t.receipt_url)}
+                                className="text-[#C6A75E] hover:text-[#1F2A44] p-1 cursor-pointer"
+                                title="Lihat bukti transaksi"
+                              >
+                                <ImageIcon size={16} />
+                              </button>
+                            )}
                             <button
                               onClick={() => openEditTx(t)}
                               className="text-[#52607A] hover:text-[#1F2A44] p-1 cursor-pointer"
@@ -1095,7 +1263,7 @@ export default function Dashboard({ session }) {
                               <Pencil size={15} />
                             </button>
                             <button
-                              onClick={() => handleDeleteTransaction(t.id)}
+                              onClick={() => handleDeleteTransaction(t)}
                               className="text-rose-400 hover:text-rose-600 p-1 cursor-pointer"
                               title="Hapus transaksi"
                             >
@@ -1324,6 +1492,43 @@ export default function Dashboard({ session }) {
                 />
               </div>
 
+              {/* Upload / Ganti Bukti di Modal Edit */}
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-[#52607A] mb-1">
+                  Bukti / Struk (Opsional)
+                </label>
+                {editTxReceiptFile ? (
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800">
+                    <span className="flex items-center gap-2 truncate">
+                      <ImageIcon size={15} className="shrink-0 text-emerald-600" />
+                      <span className="truncate font-medium">{editTxReceiptFile.name}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setEditTxReceiptFile(null)}
+                      className="text-rose-500 hover:text-rose-700 p-0.5 cursor-pointer"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                ) : (
+                  <label className="flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#52607A] bg-white border border-dashed border-[#D6C7B2] hover:border-[#C6A75E] hover:text-[#1F2A44] rounded-lg cursor-pointer transition-colors">
+                    <Upload size={14} className="text-[#C6A75E]" />
+                    <span>
+                      {editingTx.receipt_url
+                        ? 'Ganti Bukti / Struk (PNG/JPG)'
+                        : 'Upload Bukti / Struk (PNG/JPG)'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/png, image/jpeg"
+                      onChange={(e) => handleSelectReceiptFile(e, setEditTxReceiptFile)}
+                      className="hidden"
+                    />
+                  </label>
+                )}
+              </div>
+
               <div className="sm:col-span-2 flex justify-end gap-2 pt-3">
                 <button
                   type="button"
@@ -1341,6 +1546,50 @@ export default function Dashboard({ session }) {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL PREVIEW BUKTI TRANSAKSI (LIGHTBOX) */}
+      {previewReceiptUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          onClick={() => setPreviewReceiptUrl(null)}
+        >
+          <div
+            className="relative max-w-2xl w-full bg-[#FBF9F5] border border-[#D6C7B2] rounded-2xl shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-4 py-3 bg-[#1F2A44] text-[#E8DCC8]">
+              <span className="text-sm font-bold flex items-center gap-2">
+                <ImageIcon size={16} className="text-[#C6A75E]" /> Bukti Transaksi
+              </span>
+              <div className="flex items-center gap-2">
+                <a
+                  href={previewReceiptUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs bg-[#C6A75E] text-[#1F2A44] font-semibold px-2.5 py-1 rounded-lg hover:bg-[#E8DCC8] transition-colors"
+                >
+                  <ExternalLink size={13} /> Buka Penuh
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewReceiptUrl(null)}
+                  className="text-[#E8DCC8]/80 hover:text-white p-1 cursor-pointer"
+                  title="Tutup (Esc)"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 bg-[#E8DCC8]/40 flex items-center justify-center max-h-[75vh] overflow-auto">
+              <img
+                src={previewReceiptUrl}
+                alt="Bukti Transaksi"
+                className="max-h-[68vh] w-auto rounded-lg object-contain shadow-sm"
+              />
+            </div>
           </div>
         </div>
       )}
