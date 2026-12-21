@@ -10,6 +10,12 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Target,
+  Layers,
+  ChevronDown,
+  ChevronUp,
+  Pencil,
+  X,
+  Search,
 } from 'lucide-react';
 
 const NAMA_BULAN = [
@@ -25,12 +31,22 @@ export default function Dashboard({ session }) {
   const [selectedMonth, setSelectedMonth] = useState(now.getMonth() + 1); // 1-12
   const [selectedYear, setSelectedYear] = useState(now.getFullYear());
 
+  // State Filter Dompet Aktif (null = Semua Dompet / Global)
+  const [selectedWalletId, setSelectedWalletId] = useState(null);
+
   // State data dari PostgreSQL
   const [wallets, setWallets] = useState([]);
   const [categories, setCategories] = useState([]);
   const [transactions, setTransactions] = useState([]);
   const [budgets, setBudgets] = useState([]);
   const [loading, setLoading] = useState(true);
+
+  // State untuk meringkas riwayat transaksi (default tampil 3 terbaru)
+  const [showAllTx, setShowAllTx] = useState(false);
+
+  // State Pencarian & Filter Riwayat Transaksi
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterType, setFilterType] = useState('all'); // 'all' | 'income' | 'expense' | 'transfer'
 
   // State form dompet
   const [walletName, setWalletName] = useState('');
@@ -39,6 +55,7 @@ export default function Dashboard({ session }) {
   // State form transaksi
   const [txType, setTxType] = useState('expense');
   const [txWalletId, setTxWalletId] = useState('');
+  const [txToWalletId, setTxToWalletId] = useState('');
   const [txCategoryId, setTxCategoryId] = useState('');
   const [txAmount, setTxAmount] = useState('');
   const [txNote, setTxNote] = useState('');
@@ -49,6 +66,22 @@ export default function Dashboard({ session }) {
   const [budgetCatId, setBudgetCatId] = useState('');
   const [budgetLimit, setBudgetLimit] = useState('');
 
+  // State Modal Edit Dompet
+  const [editingWallet, setEditingWallet] = useState(null);
+  const [editWalletName, setEditWalletName] = useState('');
+  const [editWalletBalance, setEditWalletBalance] = useState('');
+
+  // State Modal Edit Transaksi
+  const [editingTx, setEditingTx] = useState(null);
+  const [editTxType, setEditTxType] = useState('expense');
+  const [editTxWalletId, setEditTxWalletId] = useState('');
+  const [editTxToWalletId, setEditTxToWalletId] = useState('');
+  const [editTxCategoryId, setEditTxCategoryId] = useState('');
+  const [editTxAmount, setEditTxAmount] = useState('');
+  const [editTxDate, setEditTxDate] = useState('');
+  const [editTxNote, setEditTxNote] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+
   const fetchAllData = async () => {
     setLoading(true);
     const [resWallets, resCategories, resTx, resBudgets] = await Promise.all([
@@ -56,7 +89,7 @@ export default function Dashboard({ session }) {
       supabase.from('categories').select('*').order('name', { ascending: true }),
       supabase
         .from('transactions')
-        .select('*, wallets(name), categories(name)')
+        .select('*, wallets!transactions_wallet_id_fkey(name), categories(name)')
         .order('transaction_date', { ascending: false })
         .order('created_at', { ascending: false }),
       supabase
@@ -68,8 +101,12 @@ export default function Dashboard({ session }) {
 
     if (resWallets.data) {
       setWallets(resWallets.data);
+      // Jika dompet yang sedang difilter sudah dihapus, kembali ke Semua Dompet
+      if (selectedWalletId && !resWallets.data.some((w) => w.id === selectedWalletId)) {
+        setSelectedWalletId(null);
+      }
       if (resWallets.data.length > 0 && !txWalletId) {
-        setTxWalletId(resWallets.data[0].id);
+        setTxWalletId(selectedWalletId || resWallets.data[0].id);
       }
     }
     if (resCategories.data) {
@@ -88,6 +125,13 @@ export default function Dashboard({ session }) {
     fetchAllData();
   }, [selectedMonth, selectedYear]);
 
+  // Auto-select dropdown dompet di form transaksi saat dompet aktif berubah
+  useEffect(() => {
+    if (selectedWalletId) {
+      setTxWalletId(selectedWalletId);
+    }
+  }, [selectedWalletId]);
+
   const expenseCategories = categories.filter((c) => c.type === 'expense');
   const filteredCategories = categories.filter((c) => c.type === txType);
 
@@ -97,29 +141,85 @@ export default function Dashboard({ session }) {
     }
   }, [txType, categories]);
 
-  // Filter transaksi sesuai bulan & tahun yang dipilih
-  const monthlyTransactions = transactions.filter((t) => {
+  const activeWallet = wallets.find((w) => w.id === selectedWalletId) || null;
+  const getWalletName = (id) => wallets.find((w) => w.id === id)?.name || 'Dompet';
+
+  // Helper hitung saldo per dompet (mendukung transfer antar dompet)
+  const getWalletBalance = (wallet) => {
+    const masuk = transactions
+      .filter((t) => t.wallet_id === wallet.id && t.type === 'income')
+      .reduce((a, b) => a + Number(b.amount), 0);
+    const keluar = transactions
+      .filter((t) => t.wallet_id === wallet.id && t.type === 'expense')
+      .reduce((a, b) => a + Number(b.amount), 0);
+    const transferKeluar = transactions
+      .filter((t) => t.wallet_id === wallet.id && t.type === 'transfer')
+      .reduce((a, b) => a + Number(b.amount), 0);
+    const transferMasuk = transactions
+      .filter((t) => t.transfer_to_wallet_id === wallet.id && t.type === 'transfer')
+      .reduce((a, b) => a + Number(b.amount), 0);
+
+    return Number(wallet.initial_balance) + masuk - keluar + transferMasuk - transferKeluar;
+  };
+
+  // Filter transaksi sesuai bulan & tahun
+  const monthlyTransactionsAll = transactions.filter((t) => {
     const d = new Date(t.transaction_date);
     return d.getMonth() + 1 === Number(selectedMonth) && d.getFullYear() === Number(selectedYear);
   });
 
-  // Perhitungan Saldo Keseluruhan (semua waktu)
-  const totalInitialBalance = wallets.reduce((acc, w) => acc + Number(w.initial_balance), 0);
-  const allTimeIncome = transactions
-    .filter((t) => t.type === 'income')
-    .reduce((acc, t) => acc + Number(t.amount), 0);
-  const allTimeExpense = transactions
-    .filter((t) => t.type === 'expense')
-    .reduce((acc, t) => acc + Number(t.amount), 0);
-  const totalBalance = totalInitialBalance + allTimeIncome - allTimeExpense;
+  // Filter transaksi sesuai dompet aktif (termasuk transfer masuk/keluar jika ada)
+  const monthlyTransactions = selectedWalletId
+    ? monthlyTransactionsAll.filter(
+        (t) => t.wallet_id === selectedWalletId || t.transfer_to_wallet_id === selectedWalletId
+      )
+    : monthlyTransactionsAll;
 
-  // Perhitungan Pemasukan & Pengeluaran Bulan Terpilih
+  // Transaksi khusus untuk Donut Chart (hanya income/expense, transfer dikecualikan)
+  const chartTransactions = monthlyTransactions.filter((t) => t.type !== 'transfer');
+
+  // Filter anggaran sesuai dompet aktif (NULL = Global)
+  const activeBudgets = budgets.filter((b) =>
+    selectedWalletId ? b.wallet_id === selectedWalletId : !b.wallet_id
+  );
+
+  // Perhitungan Saldo Keseluruhan vs Per-Dompet
+  const displayedBalance = activeWallet
+    ? getWalletBalance(activeWallet)
+    : wallets.reduce((acc, w) => acc + getWalletBalance(w), 0);
+
+  // Perhitungan Pemasukan & Pengeluaran Bulan Terpilih (transfer dikecualikan)
   const monthlyIncome = monthlyTransactions
     .filter((t) => t.type === 'income')
     .reduce((acc, t) => acc + Number(t.amount), 0);
   const monthlyExpense = monthlyTransactions
     .filter((t) => t.type === 'expense')
     .reduce((acc, t) => acc + Number(t.amount), 0);
+
+  // Filter tambahan khusus untuk Riwayat Transaksi (Search + Tipe)
+  const filteredHistoryTransactions = monthlyTransactions.filter((t) => {
+    const matchType = filterType === 'all' || t.type === filterType;
+
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return matchType;
+
+    const noteText = (t.note || '').toLowerCase();
+    const categoryText = (t.type === 'transfer' ? 'transfer dompet' : t.categories?.name || '').toLowerCase();
+    const walletText = getWalletName(t.wallet_id).toLowerCase();
+    const toWalletText = t.transfer_to_wallet_id ? getWalletName(t.transfer_to_wallet_id).toLowerCase() : '';
+
+    const matchSearch =
+      noteText.includes(q) ||
+      categoryText.includes(q) ||
+      walletText.includes(q) ||
+      toWalletText.includes(q);
+
+    return matchType && matchSearch;
+  });
+
+  const displayedTransactions = showAllTx
+    ? filteredHistoryTransactions
+    : filteredHistoryTransactions.slice(0, 3);
 
   // Handlers
   const handleAddWallet = async (e) => {
@@ -137,26 +237,50 @@ export default function Dashboard({ session }) {
     }
   };
 
-  const handleDeleteWallet = async (id) => {
+  const handleDeleteWallet = async (e, id) => {
+    e.stopPropagation(); // Mencegah klik tombol hapus ikut memicu filter dompet
     if (!confirm('Hapus dompet ini? Semua transaksi di dalamnya juga akan terhapus.')) return;
     const { error } = await supabase.from('wallets').delete().eq('id', id);
-    if (!error) fetchAllData();
+    if (!error) {
+      if (selectedWalletId === id) setSelectedWalletId(null);
+      fetchAllData();
+    }
   };
 
   const handleAddTransaction = async (e) => {
     e.preventDefault();
-    if (!txWalletId || !txCategoryId || Number(txAmount) <= 0) return;
+    if (!txWalletId || Number(txAmount) <= 0) return;
+
+    if (txType === 'transfer') {
+      if (!txToWalletId) {
+        alert('Pilih dompet tujuan transfer.');
+        return;
+      }
+      if (txWalletId === txToWalletId) {
+        alert('Dompet asal dan dompet tujuan tidak boleh sama.');
+        return;
+      }
+    } else if (!txCategoryId) {
+      return;
+    }
+
     setSubmitting(true);
-    const { error } = await supabase.from('transactions').insert({
+    const payload = {
       user_id: userId,
       wallet_id: txWalletId,
-      category_id: txCategoryId,
+      category_id: txType === 'transfer' ? null : txCategoryId,
+      transfer_to_wallet_id: txType === 'transfer' ? txToWalletId : null,
       type: txType,
       amount: Number(txAmount),
       note: txNote.trim(),
       transaction_date: txDate,
-    });
-    if (!error) {
+    };
+
+    const { error } = await supabase.from('transactions').insert(payload);
+    if (error) {
+      console.error('Error simpan transaksi:', error);
+      alert(`Gagal menyimpan transaksi: ${error.message}`);
+    } else {
       setTxAmount('');
       setTxNote('');
       fetchAllData();
@@ -169,22 +293,117 @@ export default function Dashboard({ session }) {
     if (!error) fetchAllData();
   };
 
+  // --- EDIT DOMPET ---
+  const openEditWallet = (e, wallet) => {
+    e.stopPropagation(); // Mencegah klik tombol edit ikut memicu filter dompet
+    setEditingWallet(wallet);
+    setEditWalletName(wallet.name);
+    setEditWalletBalance(String(wallet.initial_balance));
+  };
+
+  const handleUpdateWallet = async (e) => {
+    e.preventDefault();
+    if (!editingWallet || !editWalletName.trim()) return;
+    setSavingEdit(true);
+
+    const { error } = await supabase
+      .from('wallets')
+      .update({
+        name: editWalletName.trim(),
+        initial_balance: Number(editWalletBalance) || 0,
+      })
+      .eq('id', editingWallet.id);
+
+    if (error) {
+      alert(`Gagal memperbarui dompet: ${error.message}`);
+    } else {
+      setEditingWallet(null);
+      fetchAllData();
+    }
+    setSavingEdit(false);
+  };
+
+  // --- EDIT TRANSAKSI ---
+  const openEditTx = (tx) => {
+    setEditingTx(tx);
+    setEditTxType(tx.type);
+    setEditTxWalletId(tx.wallet_id);
+    setEditTxToWalletId(tx.transfer_to_wallet_id || '');
+    setEditTxCategoryId(tx.category_id || '');
+    setEditTxAmount(String(tx.amount));
+    setEditTxDate(tx.transaction_date);
+    setEditTxNote(tx.note || '');
+  };
+
+  const handleUpdateTransaction = async (e) => {
+    e.preventDefault();
+    if (!editingTx || !editTxWalletId || Number(editTxAmount) <= 0) return;
+
+    if (editTxType === 'transfer') {
+      if (!editTxToWalletId) {
+        alert('Pilih dompet tujuan transfer.');
+        return;
+      }
+      if (editTxWalletId === editTxToWalletId) {
+        alert('Dompet asal dan tujuan tidak boleh sama.');
+        return;
+      }
+    } else if (!editTxCategoryId) {
+      alert('Pilih kategori transaksi.');
+      return;
+    }
+
+    setSavingEdit(true);
+    const { error } = await supabase
+      .from('transactions')
+      .update({
+        wallet_id: editTxWalletId,
+        category_id: editTxType === 'transfer' ? null : editTxCategoryId,
+        transfer_to_wallet_id: editTxType === 'transfer' ? editTxToWalletId : null,
+        type: editTxType,
+        amount: Number(editTxAmount),
+        note: editTxNote.trim(),
+        transaction_date: editTxDate,
+      })
+      .eq('id', editingTx.id);
+
+    if (error) {
+      alert(`Gagal memperbarui transaksi: ${error.message}`);
+    } else {
+      setEditingTx(null);
+      fetchAllData();
+    }
+    setSavingEdit(false);
+  };
+
+  // Simpan budget per-dompet atau global (aman untuk partial unique index di PostgreSQL)
   const handleSaveBudget = async (e) => {
     e.preventDefault();
     if (!budgetCatId || Number(budgetLimit) <= 0) return;
 
-    const { error } = await supabase.from('budgets').upsert(
-      {
+    const existing = activeBudgets.find((b) => b.category_id === budgetCatId);
+
+    let result;
+    if (existing) {
+      result = await supabase
+        .from('budgets')
+        .update({ limit_amount: Number(budgetLimit) })
+        .eq('id', existing.id);
+    } else {
+      result = await supabase.from('budgets').insert({
         user_id: userId,
         category_id: budgetCatId,
+        wallet_id: selectedWalletId || null,
         month: Number(selectedMonth),
         year: Number(selectedYear),
         limit_amount: Number(budgetLimit),
-      },
-      { onConflict: 'user_id,category_id,month,year' }
-    );
+      });
+    }
 
-    if (!error) {
+    if (result.error) {
+      console.error('Error simpan anggaran:', result.error);
+      alert(`Gagal menyimpan anggaran: ${result.error.message}`);
+    } else {
       setBudgetLimit('');
       fetchAllData();
     }
@@ -245,10 +464,20 @@ export default function Dashboard({ session }) {
         {/* Kartu Ringkasan */}
         <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="bg-[#1F2A44] text-[#E8DCC8] p-6 rounded-2xl shadow-md">
-            <p className="text-xs uppercase tracking-widest text-[#C6A75E] mb-1">
-              Total Saldo (Semua Dompet)
-            </p>
-            <h2 className="text-2xl sm:text-3xl font-bold">{formatRupiah(totalBalance)}</h2>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <p className="text-xs uppercase tracking-widest text-[#C6A75E]">
+                {activeWallet ? `Saldo — ${activeWallet.name}` : 'Total Saldo (Semua Dompet)'}
+              </p>
+              {activeWallet && (
+                <button
+                  onClick={() => setSelectedWalletId(null)}
+                  className="text-[11px] bg-[#C6A75E]/20 text-[#C6A75E] px-2 py-0.5 rounded-full hover:bg-[#C6A75E] hover:text-[#1F2A44] transition-colors cursor-pointer"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+            <h2 className="text-2xl sm:text-3xl font-bold">{formatRupiah(displayedBalance)}</h2>
           </div>
 
           <div className="bg-[#FBF9F5] p-6 rounded-2xl border border-[#D6C7B2] shadow-sm">
@@ -268,20 +497,27 @@ export default function Dashboard({ session }) {
 
         {/* Baris Analitik: Grafik Recharts + Anggaran Bulanan */}
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <ExpenseChart transactions={monthlyTransactions} />
+          <ExpenseChart transactions={chartTransactions} />
 
           <div className="bg-[#FBF9F5] p-5 rounded-2xl border border-[#D6C7B2] shadow-sm flex flex-col justify-between">
             <div>
-              <h3 className="text-lg font-bold mb-3 flex items-center gap-2">
-                <Target size={18} className="text-[#C6A75E]" />
-                Anggaran {NAMA_BULAN[selectedMonth - 1]} {selectedYear}
+              <h3 className="text-lg font-bold mb-3 flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2">
+                  <Target size={18} className="text-[#C6A75E]" />
+                  Anggaran {NAMA_BULAN[selectedMonth - 1]} {selectedYear}
+                </span>
+                <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-[#E8DCC8] text-[#1F2A44]">
+                  {activeWallet ? activeWallet.name : 'Global'}
+                </span>
               </h3>
 
               <ul className="space-y-3 mb-4 max-h-44 overflow-y-auto pr-1">
-                {budgets.length === 0 ? (
-                  <li className="text-sm text-[#52607A]">Belum ada batas anggaran bulan ini.</li>
+                {activeBudgets.length === 0 ? (
+                  <li className="text-sm text-[#52607A]">
+                    Belum ada batas anggaran {activeWallet ? `untuk dompet ${activeWallet.name}` : 'global'} bulan ini.
+                  </li>
                 ) : (
-                  budgets.map((b) => {
+                  activeBudgets.map((b) => {
                     const terpakai = monthlyTransactions
                       .filter((t) => t.type === 'expense' && t.category_id === b.category_id)
                       .reduce((acc, t) => acc + Number(t.amount), 0);
@@ -351,34 +587,78 @@ export default function Dashboard({ session }) {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <section className="bg-[#FBF9F5] p-5 rounded-2xl border border-[#D6C7B2] shadow-sm h-fit">
             <h3 className="text-lg font-bold mb-4">Dompet Saya</h3>
+
             <ul className="space-y-2 mb-5">
+              {/* Opsi Global: Semua Dompet */}
+              <li
+                onClick={() => setSelectedWalletId(null)}
+                className={`flex items-center justify-between p-3 rounded-xl cursor-pointer transition-all ${
+                  selectedWalletId === null
+                    ? 'bg-[#C6A75E]/15 border-2 border-[#C6A75E] shadow-sm'
+                    : 'bg-white border border-[#D6C7B2] hover:border-[#C6A75E]/70'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <Layers size={16} className="text-[#1F2A44]" />
+                  <div>
+                    <p className="font-semibold text-sm">Semua Dompet</p>
+                    <p className="text-xs text-[#52607A]">
+                      {formatRupiah(wallets.reduce((acc, w) => acc + getWalletBalance(w), 0))}
+                    </p>
+                  </div>
+                </div>
+                {selectedWalletId === null && (
+                  <span className="text-[10px] font-bold uppercase tracking-wider bg-[#1F2A44] text-[#C6A75E] px-2 py-0.5 rounded-full">
+                    Aktif
+                  </span>
+                )}
+              </li>
+
+              {/* Daftar Dompet */}
               {wallets.length === 0 ? (
-                <li className="text-sm text-[#52607A]">Belum ada dompet.</li>
+                <li className="text-sm text-[#52607A] pt-2">Belum ada dompet.</li>
               ) : (
                 wallets.map((w) => {
-                  const masuk = transactions
-                    .filter((t) => t.wallet_id === w.id && t.type === 'income')
-                    .reduce((a, b) => a + Number(b.amount), 0);
-                  const keluar = transactions
-                    .filter((t) => t.wallet_id === w.id && t.type === 'expense')
-                    .reduce((a, b) => a + Number(b.amount), 0);
+                  const isActive = selectedWalletId === w.id;
                   return (
                     <li
                       key={w.id}
-                      className="flex items-center justify-between p-3 bg-white border border-[#D6C7B2] rounded-xl"
+                      onClick={() => setSelectedWalletId(w.id)}
+                      className={`flex items-center justify-between p-3 rounded-xl cursor-pointer transition-all ${
+                        isActive
+                          ? 'bg-[#C6A75E]/15 border-2 border-[#C6A75E] shadow-sm'
+                          : 'bg-white border border-[#D6C7B2] hover:border-[#C6A75E]/70'
+                      }`}
                     >
                       <div>
-                        <p className="font-semibold text-sm">{w.name}</p>
+                        <div className="flex items-center gap-2">
+                          <p className="font-semibold text-sm">{w.name}</p>
+                          {isActive && (
+                            <span className="text-[10px] font-bold uppercase tracking-wider bg-[#1F2A44] text-[#C6A75E] px-2 py-0.5 rounded-full">
+                              Aktif
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-[#52607A]">
-                          {formatRupiah(Number(w.initial_balance) + masuk - keluar)}
+                          {formatRupiah(getWalletBalance(w))}
                         </p>
                       </div>
-                      <button
-                        onClick={() => handleDeleteWallet(w.id)}
-                        className="text-rose-500 hover:text-rose-700 p-1 cursor-pointer"
-                      >
-                        <Trash2 size={16} />
-                      </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          onClick={(e) => openEditWallet(e, w)}
+                          className="text-[#52607A] hover:text-[#1F2A44] p-1 cursor-pointer"
+                          title="Edit dompet"
+                        >
+                          <Pencil size={15} />
+                        </button>
+                        <button
+                          onClick={(e) => handleDeleteWallet(e, w.id)}
+                          className="text-rose-500 hover:text-rose-700 p-1 cursor-pointer"
+                          title="Hapus dompet"
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
                     </li>
                   );
                 })
@@ -430,6 +710,7 @@ export default function Dashboard({ session }) {
                   >
                     <option value="expense">Pengeluaran (-)</option>
                     <option value="income">Pemasukan (+)</option>
+                    <option value="transfer">Transfer Antar Dompet (↔)</option>
                   </select>
                   <select
                     value={txWalletId}
@@ -441,16 +722,34 @@ export default function Dashboard({ session }) {
                       <option key={w.id} value={w.id}>{w.name}</option>
                     ))}
                   </select>
-                  <select
-                    value={txCategoryId}
-                    onChange={(e) => setTxCategoryId(e.target.value)}
-                    required
-                    className="w-full px-3 py-2 text-sm bg-white border border-[#D6C7B2] rounded-lg"
-                  >
-                    {filteredCategories.map((c) => (
-                      <option key={c.id} value={c.id}>{c.name}</option>
-                    ))}
-                  </select>
+                  {txType === 'transfer' ? (
+                    <select
+                      value={txToWalletId}
+                      onChange={(e) => setTxToWalletId(e.target.value)}
+                      required
+                      className="w-full px-3 py-2 text-sm bg-white border border-[#D6C7B2] rounded-lg"
+                    >
+                      <option value="">-- Pilih Dompet Tujuan --</option>
+                      {wallets
+                        .filter((w) => w.id !== txWalletId)
+                        .map((w) => (
+                          <option key={w.id} value={w.id}>
+                            Ke: {w.name}
+                          </option>
+                        ))}
+                    </select>
+                  ) : (
+                    <select
+                      value={txCategoryId}
+                      onChange={(e) => setTxCategoryId(e.target.value)}
+                      required
+                      className="w-full px-3 py-2 text-sm bg-white border border-[#D6C7B2] rounded-lg"
+                    >
+                      {filteredCategories.map((c) => (
+                        <option key={c.id} value={c.id}>{c.name}</option>
+                      ))}
+                    </select>
+                  )}
                   <input
                     type="number"
                     value={txAmount}
@@ -488,57 +787,388 @@ export default function Dashboard({ session }) {
             </section>
 
             <section className="bg-[#FBF9F5] p-5 rounded-2xl border border-[#D6C7B2] shadow-sm">
-              <h3 className="text-lg font-bold mb-4">
-                Riwayat Transaksi ({NAMA_BULAN[selectedMonth - 1]} {selectedYear})
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                <h3 className="text-lg font-bold">
+                  Riwayat Transaksi ({NAMA_BULAN[selectedMonth - 1]} {selectedYear})
+                  {activeWallet && (
+                    <span className="ml-2 text-xs font-medium px-2 py-0.5 rounded-full bg-[#E8DCC8] text-[#1F2A44]">
+                      {activeWallet.name}
+                    </span>
+                  )}
+                </h3>
+
+                {/* Tombol Ringkas / Tampilkan Semua di pojok kanan */}
+                {monthlyTransactions.length > 3 && (
+                  <button
+                    onClick={() => setShowAllTx(!showAllTx)}
+                    className="inline-flex items-center gap-1 text-xs font-semibold px-3 py-1.5 rounded-lg border border-[#D6C7B2] bg-white text-[#1F2A44] hover:border-[#C6A75E] hover:bg-[#E8DCC8]/40 transition-colors cursor-pointer"
+                  >
+                    {showAllTx ? (
+                      <>
+                        Ringkas <ChevronUp size={14} />
+                      </>
+                    ) : (
+                      <>
+                        Lihat Semua ({monthlyTransactions.length}) <ChevronDown size={14} />
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              {/* Bar Pencarian & Filter Tipe */}
+              <div className="flex flex-col sm:flex-row gap-2 mb-4">
+                <div className="relative flex-1">
+                  <Search
+                    size={15}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-[#52607A]"
+                  />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Cari catatan, kategori, atau dompet..."
+                    className="w-full pl-9 pr-8 py-2 text-xs sm:text-sm bg-white border border-[#D6C7B2] rounded-lg focus:outline-none focus:border-[#C6A75E]"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#52607A] hover:text-[#1F2A44] cursor-pointer"
+                      title="Hapus pencarian"
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+
+                <select
+                  value={filterType}
+                  onChange={(e) => setFilterType(e.target.value)}
+                  className="sm:w-44 px-3 py-2 text-xs sm:text-sm bg-white border border-[#D6C7B2] rounded-lg focus:outline-none focus:border-[#C6A75E]"
+                >
+                  <option value="all">Semua Tipe</option>
+                  <option value="expense">Pengeluaran (-)</option>
+                  <option value="income">Pemasukan (+)</option>
+                  <option value="transfer">Transfer (↔)</option>
+                </select>
+              </div>
+
               {loading ? (
                 <p className="text-sm text-[#52607A]">Memuat data...</p>
-              ) : monthlyTransactions.length === 0 ? (
+              ) : filteredHistoryTransactions.length === 0 ? (
                 <p className="text-sm text-[#52607A] py-4 text-center">
-                  Tidak ada transaksi pada bulan ini.
+                  Tidak ada transaksi {activeWallet ? `untuk ${activeWallet.name}` : ''} pada bulan ini.
                 </p>
               ) : (
-                <ul className="space-y-2.5">
-                  {monthlyTransactions.map((t) => {
-                    const isIncome = t.type === 'income';
-                    return (
-                      <li
-                        key={t.id}
-                        className={`flex items-center justify-between gap-3 p-3.5 bg-white border border-[#D6C7B2] rounded-xl border-l-4 ${
-                          isIncome ? 'border-l-emerald-500' : 'border-l-rose-500'
-                        }`}
-                      >
-                        <div>
-                          <p className="font-semibold text-sm">
-                            {t.categories?.name || 'Kategori'}{' '}
-                            <span className="font-normal text-xs text-[#52607A]">
-                              • {t.wallets?.name}
+                <>
+                  <ul className="space-y-2.5">
+                    {displayedTransactions.map((t) => {
+                      const isIncome = t.type === 'income';
+                      const isTransfer = t.type === 'transfer';
+                      const isTransferIn =
+                        isTransfer && activeWallet && t.transfer_to_wallet_id === activeWallet.id;
+
+                      const borderClass = isTransfer
+                        ? 'border-l-indigo-500'
+                        : isIncome
+                        ? 'border-l-emerald-500'
+                        : 'border-l-rose-500';
+
+                      const amountClass = isTransfer
+                        ? isTransferIn
+                          ? 'text-emerald-600'
+                          : 'text-indigo-600'
+                        : isIncome
+                        ? 'text-emerald-600'
+                        : 'text-rose-600';
+
+                      const prefix = isTransfer ? (isTransferIn ? '+' : '↔ ') : isIncome ? '+' : '-';
+
+                      return (
+                        <li
+                          key={t.id}
+                          className={`flex items-center justify-between gap-3 p-3.5 bg-white border border-[#D6C7B2] rounded-xl border-l-4 ${borderClass}`}
+                        >
+                          <div>
+                            <p className="font-semibold text-sm">
+                              {isTransfer ? 'Transfer Dompet' : t.categories?.name || 'Kategori'}{' '}
+                              <span className="font-normal text-xs text-[#52607A]">
+                                •{' '}
+                                {isTransfer
+                                  ? `${getWalletName(t.wallet_id)} → ${getWalletName(
+                                      t.transfer_to_wallet_id
+                                    )}`
+                                  : getWalletName(t.wallet_id)}
+                              </span>
+                            </p>
+                            <p className="text-xs text-[#52607A]">
+                              {t.note || 'Tanpa catatan'} — {t.transaction_date}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className={`font-bold text-sm mr-1 ${amountClass}`}>
+                              {prefix}
+                              {formatRupiah(t.amount)}
                             </span>
-                          </p>
-                          <p className="text-xs text-[#52607A]">
-                            {t.note || 'Tanpa catatan'} — {t.transaction_date}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-3">
-                          <span className={`font-bold text-sm ${isIncome ? 'text-emerald-600' : 'text-rose-600'}`}>
-                            {isIncome ? '+' : '-'}{formatRupiah(t.amount)}
-                          </span>
-                          <button
-                            onClick={() => handleDeleteTransaction(t.id)}
-                            className="text-rose-400 hover:text-rose-600 p-1 cursor-pointer"
-                          >
-                            <Trash2 size={16} />
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
+                            <button
+                              onClick={() => openEditTx(t)}
+                              className="text-[#52607A] hover:text-[#1F2A44] p-1 cursor-pointer"
+                              title="Edit transaksi"
+                            >
+                              <Pencil size={15} />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteTransaction(t.id)}
+                              className="text-rose-400 hover:text-rose-600 p-1 cursor-pointer"
+                              title="Hapus transaksi"
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+
+                  {/* Tombol sekunder di bawah list agar mudah dijangkau setelah scroll */}
+                  {filteredHistoryTransactions.length > 3 && (
+                    <button
+                      onClick={() => setShowAllTx(!showAllTx)}
+                      className="w-full mt-3 py-2 text-xs font-semibold text-[#52607A] hover:text-[#1F2A44] bg-white border border-dashed border-[#D6C7B2] hover:border-[#C6A75E] rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1"
+                    >
+                      {showAllTx ? (
+                        <>
+                          Sembunyikan sebagian <ChevronUp size={14} />
+                        </>
+                      ) : (
+                        <>
+                          Tampilkan {filteredHistoryTransactions.length - 3} transaksi lainnya <ChevronDown size={14} />
+                        </>
+                      )}
+                    </button>
+                  )}
+                </>
               )}
             </section>
           </div>
         </div>
       </main>
+
+      {/* MODAL EDIT DOMPET (Tengah Layar) */}
+      {editingWallet && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+          onClick={() => setEditingWallet(null)}
+        >
+          <div
+            className="w-full max-w-md bg-[#FBF9F5] border border-[#D6C7B2] rounded-2xl shadow-xl p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-bold text-[#1F2A44]">Edit Dompet</h3>
+              <button
+                onClick={() => setEditingWallet(null)}
+                className="text-[#52607A] hover:text-[#1F2A44] p-1 cursor-pointer"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdateWallet} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-[#52607A] mb-1">
+                  Nama Dompet
+                </label>
+                <input
+                  type="text"
+                  value={editWalletName}
+                  onChange={(e) => setEditWalletName(e.target.value)}
+                  required
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#D6C7B2] rounded-lg focus:outline-none focus:border-[#C6A75E]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#52607A] mb-1">
+                  Saldo Awal (Rp)
+                </label>
+                <input
+                  type="number"
+                  value={editWalletBalance}
+                  onChange={(e) => setEditWalletBalance(e.target.value)}
+                  min="0"
+                  required
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#D6C7B2] rounded-lg focus:outline-none focus:border-[#C6A75E]"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingWallet(null)}
+                  className="px-4 py-2 text-sm font-medium text-[#52607A] bg-white border border-[#D6C7B2] rounded-lg hover:bg-[#E8DCC8]/40 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="px-5 py-2 text-sm font-bold bg-[#1F2A44] text-[#E8DCC8] rounded-lg hover:bg-[#324163] disabled:opacity-60 cursor-pointer"
+                >
+                  {savingEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL EDIT TRANSAKSI (Tengah Layar) */}
+      {editingTx && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+          onClick={() => setEditingTx(null)}
+        >
+          <div
+            className="w-full max-w-lg bg-[#FBF9F5] border border-[#D6C7B2] rounded-2xl shadow-xl p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-bold text-[#1F2A44]">Edit Transaksi</h3>
+              <button
+                onClick={() => setEditingTx(null)}
+                className="text-[#52607A] hover:text-[#1F2A44] p-1 cursor-pointer"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdateTransaction} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#52607A] mb-1">Tipe</label>
+                <select
+                  value={editTxType}
+                  onChange={(e) => {
+                    const nextType = e.target.value;
+                    setEditTxType(nextType);
+                    if (nextType !== 'transfer') {
+                      const firstCat = categories.find((c) => c.type === nextType);
+                      if (firstCat) setEditTxCategoryId(firstCat.id);
+                    }
+                  }}
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#D6C7B2] rounded-lg"
+                >
+                  <option value="expense">Pengeluaran (-)</option>
+                  <option value="income">Pemasukan (+)</option>
+                  <option value="transfer">Transfer Antar Dompet (↔)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#52607A] mb-1">
+                  {editTxType === 'transfer' ? 'Dompet Asal' : 'Dompet'}
+                </label>
+                <select
+                  value={editTxWalletId}
+                  onChange={(e) => setEditTxWalletId(e.target.value)}
+                  required
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#D6C7B2] rounded-lg"
+                >
+                  {wallets.map((w) => (
+                    <option key={w.id} value={w.id}>{w.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#52607A] mb-1">
+                  {editTxType === 'transfer' ? 'Dompet Tujuan' : 'Kategori'}
+                </label>
+                {editTxType === 'transfer' ? (
+                  <select
+                    value={editTxToWalletId}
+                    onChange={(e) => setEditTxToWalletId(e.target.value)}
+                    required
+                    className="w-full px-3 py-2 text-sm bg-white border border-[#D6C7B2] rounded-lg"
+                  >
+                    <option value="">-- Pilih Tujuan --</option>
+                    {wallets
+                      .filter((w) => w.id !== editTxWalletId)
+                      .map((w) => (
+                        <option key={w.id} value={w.id}>Ke: {w.name}</option>
+                      ))}
+                  </select>
+                ) : (
+                  <select
+                    value={editTxCategoryId}
+                    onChange={(e) => setEditTxCategoryId(e.target.value)}
+                    required
+                    className="w-full px-3 py-2 text-sm bg-white border border-[#D6C7B2] rounded-lg"
+                  >
+                    {categories
+                      .filter((c) => c.type === editTxType)
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>{c.name}</option>
+                      ))}
+                  </select>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#52607A] mb-1">Nominal (Rp)</label>
+                <input
+                  type="number"
+                  value={editTxAmount}
+                  onChange={(e) => setEditTxAmount(e.target.value)}
+                  min="1"
+                  required
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#D6C7B2] rounded-lg"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#52607A] mb-1">Tanggal</label>
+                <input
+                  type="date"
+                  value={editTxDate}
+                  onChange={(e) => setEditTxDate(e.target.value)}
+                  required
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#D6C7B2] rounded-lg"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#52607A] mb-1">Catatan</label>
+                <input
+                  type="text"
+                  value={editTxNote}
+                  onChange={(e) => setEditTxNote(e.target.value)}
+                  placeholder="Catatan (opsional)"
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#D6C7B2] rounded-lg"
+                />
+              </div>
+
+              <div className="sm:col-span-2 flex justify-end gap-2 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setEditingTx(null)}
+                  className="px-4 py-2 text-sm font-medium text-[#52607A] bg-white border border-[#D6C7B2] rounded-lg hover:bg-[#E8DCC8]/40 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="px-5 py-2 text-sm font-bold bg-[#C6A75E] text-[#1F2A44] rounded-lg hover:bg-[#1F2A44] hover:text-[#E8DCC8] transition-colors disabled:opacity-60 cursor-pointer"
+                >
+                  {savingEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
