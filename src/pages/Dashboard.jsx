@@ -74,6 +74,10 @@ export default function Dashboard({ session }) {
   const [budgetCatId, setBudgetCatId] = useState('');
   const [budgetLimit, setBudgetLimit] = useState('');
 
+  // State untuk input kategori kustom ("Lainnya (Ketik sendiri)")
+  const [txCustomCat, setTxCustomCat] = useState('');
+  const [budgetCustomCat, setBudgetCustomCat] = useState('');
+
   // State Modal Edit Dompet
   const [editingWallet, setEditingWallet] = useState(null);
   const [editWalletName, setEditWalletName] = useState('');
@@ -109,7 +113,6 @@ export default function Dashboard({ session }) {
 
     if (resWallets.data) {
       setWallets(resWallets.data);
-      // Jika dompet yang sedang difilter sudah dihapus, kembali ke Semua Dompet
       if (selectedWalletId && !resWallets.data.some((w) => w.id === selectedWalletId)) {
         setSelectedWalletId(null);
       }
@@ -157,7 +160,7 @@ export default function Dashboard({ session }) {
   const filteredCategories = categories.filter((c) => c.type === txType);
 
   useEffect(() => {
-    if (filteredCategories.length > 0) {
+    if (filteredCategories.length > 0 && txCategoryId !== '__custom__') {
       setTxCategoryId(filteredCategories[0].id);
     }
   }, [txType, categories]);
@@ -165,13 +168,10 @@ export default function Dashboard({ session }) {
   const activeWallet = wallets.find((w) => w.id === selectedWalletId) || null;
   const getWalletName = (id) => wallets.find((w) => w.id === id)?.name || 'Dompet';
 
-  // Daftar dompet yang ditampilkan di panel "Dompet Saya"
-  // Default tampil 3 dompet pertama + dompet yang sedang AKTIF (jika di luar 3 besar)
   const displayedWallets = showAllWallets
     ? wallets
     : wallets.filter((w, index) => index < 3 || w.id === selectedWalletId);
 
-  // Daftar dompet hasil pencarian di Modal Quick Search (Command Palette)
   const quickSearchWallets = wallets.filter((w) =>
     w.name.toLowerCase().includes(walletSearchQuery.trim().toLowerCase())
   );
@@ -200,27 +200,22 @@ export default function Dashboard({ session }) {
     return d.getMonth() + 1 === Number(selectedMonth) && d.getFullYear() === Number(selectedYear);
   });
 
-  // Filter transaksi sesuai dompet aktif (termasuk transfer masuk/keluar jika ada)
   const monthlyTransactions = selectedWalletId
     ? monthlyTransactionsAll.filter(
         (t) => t.wallet_id === selectedWalletId || t.transfer_to_wallet_id === selectedWalletId
       )
     : monthlyTransactionsAll;
 
-  // Transaksi khusus untuk Donut Chart (hanya income/expense, transfer dikecualikan)
   const chartTransactions = monthlyTransactions.filter((t) => t.type !== 'transfer');
 
-  // Filter anggaran sesuai dompet aktif (NULL = Global)
   const activeBudgets = budgets.filter((b) =>
     selectedWalletId ? b.wallet_id === selectedWalletId : !b.wallet_id
   );
 
-  // Perhitungan Saldo Keseluruhan vs Per-Dompet
   const displayedBalance = activeWallet
     ? getWalletBalance(activeWallet)
     : wallets.reduce((acc, w) => acc + getWalletBalance(w), 0);
 
-  // Perhitungan Pemasukan & Pengeluaran Bulan Terpilih (transfer dikecualikan)
   const monthlyIncome = monthlyTransactions
     .filter((t) => t.type === 'income')
     .reduce((acc, t) => acc + Number(t.amount), 0);
@@ -228,7 +223,6 @@ export default function Dashboard({ session }) {
     .filter((t) => t.type === 'expense')
     .reduce((acc, t) => acc + Number(t.amount), 0);
 
-  // Filter tambahan khusus untuk Riwayat Transaksi (Search + Tipe)
   const filteredHistoryTransactions = monthlyTransactions.filter((t) => {
     const matchType = filterType === 'all' || t.type === filterType;
 
@@ -270,13 +264,42 @@ export default function Dashboard({ session }) {
   };
 
   const handleDeleteWallet = async (e, id) => {
-    e.stopPropagation(); // Mencegah klik tombol hapus ikut memicu filter dompet
+    e.stopPropagation();
     if (!confirm('Hapus dompet ini? Semua transaksi di dalamnya juga akan terhapus.')) return;
     const { error } = await supabase.from('wallets').delete().eq('id', id);
     if (!error) {
       if (selectedWalletId === id) setSelectedWalletId(null);
       fetchAllData();
     }
+  };
+
+  // Helper: Ambil ID kategori yang sudah ada, atau buat baru jika memilih "__custom__"
+  const getOrCreateCategory = async (selectedId, customName, type) => {
+    if (selectedId !== '__custom__') return selectedId;
+
+    const cleanName = customName.trim();
+    if (!cleanName) {
+      alert('Silakan ketik nama kategori baru.');
+      return null;
+    }
+
+    const existing = categories.find(
+      (c) => c.type === type && c.name.toLowerCase() === cleanName.toLowerCase()
+    );
+    if (existing) return existing.id;
+
+    // Insert kategori baru ke Supabase
+    const { data, error } = await supabase
+      .from('categories')
+      .insert({ name: cleanName, type })
+      .select()
+      .single();
+
+    if (error) {
+      alert(`Gagal membuat kategori baru: ${error.message}`);
+      return null;
+    }
+    return data.id;
   };
 
   const handleAddTransaction = async (e) => {
@@ -297,10 +320,20 @@ export default function Dashboard({ session }) {
     }
 
     setSubmitting(true);
+
+    let finalCategoryId = null;
+    if (txType !== 'transfer') {
+      finalCategoryId = await getOrCreateCategory(txCategoryId, txCustomCat, txType);
+      if (!finalCategoryId) {
+        setSubmitting(false);
+        return;
+      }
+    }
+
     const payload = {
       user_id: userId,
       wallet_id: txWalletId,
-      category_id: txType === 'transfer' ? null : txCategoryId,
+      category_id: txType === 'transfer' ? null : finalCategoryId,
       transfer_to_wallet_id: txType === 'transfer' ? txToWalletId : null,
       type: txType,
       amount: Number(txAmount),
@@ -315,6 +348,8 @@ export default function Dashboard({ session }) {
     } else {
       setTxAmount('');
       setTxNote('');
+      setTxCustomCat('');
+      if (txCategoryId === '__custom__') setTxCategoryId(finalCategoryId);
       fetchAllData();
     }
     setSubmitting(false);
@@ -327,7 +362,7 @@ export default function Dashboard({ session }) {
 
   // --- EDIT DOMPET ---
   const openEditWallet = (e, wallet) => {
-    e.stopPropagation(); // Mencegah klik tombol edit ikut memicu filter dompet
+    e.stopPropagation();
     setEditingWallet(wallet);
     setEditWalletName(wallet.name);
     setEditWalletBalance(String(wallet.initial_balance));
@@ -408,12 +443,14 @@ export default function Dashboard({ session }) {
     setSavingEdit(false);
   };
 
-  // Simpan budget per-dompet atau global (aman untuk partial unique index di PostgreSQL)
   const handleSaveBudget = async (e) => {
     e.preventDefault();
     if (!budgetCatId || Number(budgetLimit) <= 0) return;
 
-    const existing = activeBudgets.find((b) => b.category_id === budgetCatId);
+    const finalCatId = await getOrCreateCategory(budgetCatId, budgetCustomCat, 'expense');
+    if (!finalCatId) return;
+
+    const existing = activeBudgets.find((b) => b.category_id === finalCatId);
 
     let result;
     if (existing) {
@@ -424,7 +461,7 @@ export default function Dashboard({ session }) {
     } else {
       result = await supabase.from('budgets').insert({
         user_id: userId,
-        category_id: budgetCatId,
+        category_id: finalCatId,
         wallet_id: selectedWalletId || null,
         month: Number(selectedMonth),
         year: Number(selectedYear),
@@ -437,6 +474,8 @@ export default function Dashboard({ session }) {
       alert(`Gagal menyimpan anggaran: ${result.error.message}`);
     } else {
       setBudgetLimit('');
+      setBudgetCustomCat('');
+      if (budgetCatId === '__custom__') setBudgetCatId(finalCatId);
       fetchAllData();
     }
   };
@@ -627,33 +666,47 @@ export default function Dashboard({ session }) {
               </ul>
             </div>
 
-            <form onSubmit={handleSaveBudget} className="flex flex-wrap sm:flex-nowrap gap-2 pt-3 border-t border-[#D6C7B2]">
-              <select
-                value={budgetCatId}
-                onChange={(e) => setBudgetCatId(e.target.value)}
-                className="flex-1 px-2.5 py-2 text-xs bg-white border border-[#D6C7B2] rounded-lg"
-              >
-                {expenseCategories.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="number"
-                value={budgetLimit}
-                onChange={(e) => setBudgetLimit(e.target.value)}
-                placeholder="Batas (Rp)"
-                min="1"
-                required
-                className="w-28 px-2.5 py-2 text-xs bg-white border border-[#D6C7B2] rounded-lg"
-              />
-              <button
-                type="submit"
-                className="bg-[#1F2A44] text-[#E8DCC8] text-xs font-semibold px-3 py-2 rounded-lg hover:bg-[#324163] cursor-pointer"
-              >
-                Simpan
-              </button>
+            <form onSubmit={handleSaveBudget} className="space-y-2 pt-3 border-t border-[#D6C7B2]">
+              <div className="flex flex-wrap sm:flex-nowrap gap-2">
+                <select
+                  value={budgetCatId}
+                  onChange={(e) => setBudgetCatId(e.target.value)}
+                  className="flex-1 px-2.5 py-2 text-xs bg-white border border-[#D6C7B2] rounded-lg"
+                >
+                  {expenseCategories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                  <option value="__custom__">Lainnya (Ketik sendiri)</option>
+                </select>
+                <input
+                  type="number"
+                  value={budgetLimit}
+                  onChange={(e) => setBudgetLimit(e.target.value)}
+                  placeholder="Batas (Rp)"
+                  min="1"
+                  required
+                  className="w-28 px-2.5 py-2 text-xs bg-white border border-[#D6C7B2] rounded-lg"
+                />
+                <button
+                  type="submit"
+                  className="bg-[#1F2A44] text-[#E8DCC8] text-xs font-semibold px-3 py-2 rounded-lg hover:bg-[#324163] cursor-pointer"
+                >
+                  Simpan
+                </button>
+              </div>
+
+              {budgetCatId === '__custom__' && (
+                <input
+                  type="text"
+                  value={budgetCustomCat}
+                  onChange={(e) => setBudgetCustomCat(e.target.value)}
+                  placeholder="Ketik nama kategori baru (misal: Kosan, Listrik)"
+                  required
+                  className="w-full px-2.5 py-2 text-xs bg-white border border-[#C6A75E] rounded-lg focus:outline-none"
+                />
+              )}
             </form>
           </div>
         </section>
@@ -831,16 +884,29 @@ export default function Dashboard({ session }) {
                         ))}
                     </select>
                   ) : (
-                    <select
-                      value={txCategoryId}
-                      onChange={(e) => setTxCategoryId(e.target.value)}
-                      required
-                      className="w-full px-3 py-2 text-sm bg-white border border-[#D6C7B2] rounded-lg"
-                    >
-                      {filteredCategories.map((c) => (
-                        <option key={c.id} value={c.id}>{c.name}</option>
-                      ))}
-                    </select>
+                    <div className="space-y-2">
+                      <select
+                        value={txCategoryId}
+                        onChange={(e) => setTxCategoryId(e.target.value)}
+                        required
+                        className="w-full px-3 py-2 text-sm bg-white border border-[#D6C7B2] rounded-lg"
+                      >
+                        {filteredCategories.map((c) => (
+                          <option key={c.id} value={c.id}>{c.name}</option>
+                        ))}
+                        <option value="__custom__">Lainnya (Ketik sendiri)</option>
+                      </select>
+                      {txCategoryId === '__custom__' && (
+                        <input
+                          type="text"
+                          value={txCustomCat}
+                          onChange={(e) => setTxCustomCat(e.target.value)}
+                          placeholder="Ketik nama kategori baru..."
+                          required
+                          className="w-full px-3 py-2 text-sm bg-white border border-[#C6A75E] rounded-lg focus:outline-none"
+                        />
+                      )}
+                    </div>
                   )}
                   <input
                     type="number"
@@ -849,7 +915,7 @@ export default function Dashboard({ session }) {
                     placeholder="Nominal (Rp)"
                     min="1"
                     required
-                    className="w-full px-3 py-2 text-sm bg-white border border-[#D6C7B2] rounded-lg"
+                    className="w-full px-3 py-2 text-sm bg-white border border-[#D6C7B2] rounded-lg h-fit"
                   />
                   <input
                     type="date"
@@ -1041,7 +1107,6 @@ export default function Dashboard({ session }) {
                     })}
                   </ul>
 
-                  {/* Tombol sekunder di bawah list agar mudah dijangkau setelah scroll */}
                   {filteredHistoryTransactions.length > 3 && (
                     <button
                       onClick={() => setShowAllTx(!showAllTx)}
@@ -1065,7 +1130,7 @@ export default function Dashboard({ session }) {
         </div>
       </main>
 
-      {/* MODAL EDIT DOMPET (Tengah Layar) */}
+      {/* MODAL EDIT DOMPET */}
       {editingWallet && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
@@ -1134,7 +1199,7 @@ export default function Dashboard({ session }) {
         </div>
       )}
 
-      {/* MODAL EDIT TRANSAKSI (Tengah Layar) */}
+      {/* MODAL EDIT TRANSAKSI */}
       {editingTx && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
@@ -1290,7 +1355,6 @@ export default function Dashboard({ session }) {
             className="w-full max-w-md bg-[#FBF9F5] border border-[#D6C7B2] rounded-2xl shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Input Pencarian */}
             <div className="flex items-center gap-2.5 px-4 py-3 bg-white border-b border-[#D6C7B2]">
               <Search size={18} className="text-[#C6A75E] shrink-0" />
               <input
@@ -1317,9 +1381,7 @@ export default function Dashboard({ session }) {
               </button>
             </div>
 
-            {/* Daftar Hasil Pencarian */}
             <ul className="max-h-72 overflow-y-auto p-2 space-y-1">
-              {/* Opsi Cepat: Semua Dompet (tampil saat pencarian kosong) */}
               {!walletSearchQuery.trim() && (
                 <li
                   onClick={() => {
