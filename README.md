@@ -1,106 +1,101 @@
-<div align="center">
+# KeesMU — Manajemen Keuangan Pribadi (v2.0)
 
-  # KeesMU
-  **Sistem Manajemen Keuangan Pribadi & Pelacakan Arus Kas Berbasis Web**
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-kees--mu.vercel.app-C6A75E?style=for-the-badge&logo=vercel&logoColor=1F2A44)](https://kees-mu.vercel.app)
+[![React](https://img.shields.io/badge/React-Vite-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
+[![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-38B2AC?style=for-the-badge&logo=tailwind-css&logoColor=white)](https://tailwindcss.com/)
+[![Supabase](https://img.shields.io/badge/Supabase-PostgreSQL-3ECF8E?style=for-the-badge&logo=supabase&logoColor=white)](https://supabase.com/)
 
-  ![Version](https://img.shields.io/badge/version-1.0.0-1F2A44?style=for-the-badge)
-  ![React](https://img.shields.io/badge/React-Vite-61DAFB?style=for-the-badge&logo=react&logoColor=black)
-  ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-38B2AC?style=for-the-badge&logo=tailwind-css&logoColor=white)
-  ![Supabase](https://img.shields.io/badge/PostgreSQL-Supabase-3ECF8E?style=for-the-badge&logo=supabase&logoColor=white)
-  ![Vercel](https://img.shields.io/badge/Deployed_on-Vercel-000000?style=for-the-badge&logo=vercel&logoColor=white)
-
-  [Live Demo](https://kees-mu.vercel.app) • [Laporkan Bug](https://github.com/farisilham7/keesmu/issues) • [Usulkan Fitur](https://github.com/farisilham7/keesmu/issues)
-
-</div>
+**KeesMU** adalah aplikasi web manajemen keuangan pribadi modern yang dirancang untuk membantu mencatat pemasukan, pengeluaran, anggaran bulanan, dan perpindahan dana antar dompet secara terstruktur, cepat, dan *real-time*.
 
 ---
 
-## Tentang KeesMU
+## ✨ Fitur Utama (v2.0)
 
-**KeesMU** (terinspirasi dari kata *Kīs* — bahasa Arab untuk kantong uang, dan *Madinatul 'Ulum*) adalah aplikasi web *Full-Stack* manajemen keuangan pribadi yang dirancang untuk menggantikan pencatatan manual dan *spreadsheet* yang rumit. Dibangun dengan arsitektur modern, KeesMU menghadirkan antarmuka yang bersih, responsif, bebas iklan, serta isolasi data yang aman untuk setiap pengguna.
-
----
-
-## Fitur Utama (v1.0.0)
-
-* **Autentikasi & Proteksi Rute:** Sistem registrasi, login, dan manajemen sesi berbasis Supabase Auth dengan *Protected Routes*.
-* **Manajemen Multi-Wallet:** Kelola saldo dari berbagai sumber keuangan (Tunai, Rekening Bank, E-Wallet) secara terpadu dengan kalkulasi saldo otomatis.
-* **Pencatatan Transaksi Real-Time:** Tambah dan hapus transaksi pemasukan (*income*) maupun pengeluaran (*expense*) yang terhubung langsung dengan dompet dan kategori.
-* **Filter Periode Dinamis:** Seluruh ringkasan arus kas, grafik, anggaran, dan riwayat transaksi menyesuaikan otomatis berdasarkan bulan dan tahun yang dipilih.
-* **Analitik & Visualisasi Data:** Grafik *Donut Chart* interaktif menggunakan Recharts untuk memantau proporsi pengeluaran terbesar.
-* **Kontrol Anggaran (*Budgeting Limit*):** Tetapkan batas pengeluaran bulanan per kategori lengkap dengan *progress bar* indikator otomatis:
-  * **Hijau:** Aman (< 80%)
-  * **Kuning:** Peringatan (80% – 99%)
-  * **Merah:** Melebihi batas (≥ 100%)
-* **Keamanan Data Terisolasi:** Menggunakan **Row Level Security (RLS)** pada PostgreSQL sehingga setiap pengguna hanya dapat mengakses data miliknya sendiri.
-
----
-
-## Teknologi yang Digunakan (*Tech Stack*)
-
-* **Frontend:** React JS (Vite), React Router DOM
-* **Styling & Ikon:** Tailwind CSS, Lucide React
-* **Visualisasi Data:** Recharts
-* **Backend & Database:** Supabase (BaaS), PostgreSQL dengan *Row Level Security (RLS)*
-* **Deployment & Hosting:** Vercel (SPA Routing)
+* **Global Wallet Filter (Per-Wallet Dashboard)**
+  * Beralih secara instan antara tampilan gabungan (**Semua Dompet**) dan detail per dompet (misal: *SeaBank*, *DANA*, *Tunai*) tanpa *reload* halaman.
+  * Seluruh kartu ringkasan saldo, grafik *Donut Chart*, anggaran, hingga riwayat transaksi otomatis bereaksi sesuai dompet yang sedang aktif.
+* **Transfer Antar Dompet (Accounting-Safe)**
+  * Memindahkan saldo antar dompet tanpa mengganggu kalkulasi total *Pemasukan*, *Pengeluaran*, maupun *Donut Chart* kategori bulanan.
+  * Mutasi transfer tetap tampil transparan di masing-masing riwayat dompet.
+* **Anggaran Fleksibel (Global & Per-Dompet)**
+  * Mendukung batas anggaran bulanan secara **Global** (`wallet_id = NULL`) maupun khusus **Per-Dompet** dilengkapi indikator *progress bar* berwarna (*Hijau / Kuning / Merah*).
+* **Manajemen CRUD Lengkap (Centered Modal)**
+  * Tambah, edit, dan hapus dompet maupun transaksi melalui *centered modal overlay* yang fokus dan responsif di desktop maupun mobile.
+* **Pencarian, Filter & Ringkasan Riwayat**
+  * Cari mutasi berdasarkan catatan, kategori, atau nama dompet secara instan.
+  * Filter berdasarkan tipe transaksi (*Semua / Pemasukan / Pengeluaran / Transfer*).
+  * Tombol **Lihat Semua / Ringkas** untuk menjaga halaman tetap bersih saat transaksi menumpuk.
+* **Visualisasi Pengeluaran & Multi-Periode**
+  * Grafik proporsi pengeluaran interaktif menggunakan **Recharts**.
+  * Filter riwayat dan ringkasan berdasarkan **Bulan** dan **Tahun**.
+* **Autentikasi & Keamanan Data**
+  * Login/Register aman menggunakan **Supabase Auth** dengan isolasi data per pengguna (*Row Level Security*).
 
 ---
 
-## Arsitektur Database
+## 🛠️ Tech Stack
 
-KeesMU menggunakan 5 tabel relasional utama di PostgreSQL:
-
-1. **`auth.users`** — Dikelola oleh Supabase Auth untuk autentikasi dan metadata profil pengguna.
-2. **`wallets`** — Menyimpan daftar dompet dan saldo awal milik pengguna.
-3. **`categories`** — Menyimpan kategori transaksi (`income` / `expense`).
-4. **`transactions`** — Mencatat seluruh riwayat pemasukan dan pengeluaran yang berelasi dengan `wallets` dan `categories`.
-5. **`budgets`** — Menyimpan batas maksimal pengeluaran per kategori untuk setiap bulan dan tahun.
-
----
-
-## Panduan Instalasi & Menjalankan di Lokal
-
-Ikuti 3 tahap berikut untuk menjalankan **KeesMU** di komputermu:
-
-### Tahap 1: Clone Repositori & Instal Dependensi
-Clone repositori ini lalu instal seluruh paket yang dibutuhkan:
-
-```bash
-git clone https://github.com/farisilham7/keesmu.git
-cd keesmu
-npm install
-```
-
-### Tahap 2: Konfigurasi Environment Variables
-Duplikasi file `.env.example` menjadi `.env` di *root* folder proyek, lalu isi kredensial dari proyek Supabase milikmu:
-
-```env
-VITE_SUPABASE_URL=your_supabase_project_url
-VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
-```
-
-### Tahap 3: Jalankan Server Development
-Setelah semua dependensi terinstal dan `.env` terkonfigurasi, jalankan perintah berikut:
-
-```bash
-npm run dev
-```
-
-Buka browser dan akses `http://localhost:5173`.
+| Kategori | Teknologi |
+| :--- | :--- |
+| **Frontend** | React JS, Vite |
+| **Styling & Ikon** | Tailwind CSS, Lucide React |
+| **Visualisasi Data** | Recharts |
+| **Backend & Database** | Supabase (PostgreSQL, Auth, RLS) |
+| **Deployment** | Vercel |
 
 ---
 
-## Roadmap (Rencana v2.0.0)
+## 🗄️ Skema Database Utama (PostgreSQL)
 
-* [ ] Fitur **Edit** transaksi & dompet
-* [ ] **Transfer Antar Dompet** (tanpa memengaruhi perhitungan pemasukan/pengeluaran)
-* [ ] **Export Laporan** ke format CSV dan PDF
-* [ ] **Pencarian & Filter** riwayat transaksi berdasarkan catatan dan dompet
-* [ ] **Transaksi Berulang (*Recurring*)** & **Dark Mode**
+* **`wallets`**: Menyimpan daftar dompet milik user (`id`, `user_id`, `name`, `initial_balance`, `created_at`).
+* **`categories`**: Daftar kategori pemasukan & pengeluaran (`id`, `name`, `type`).
+* **`transactions`**: Menyimpan seluruh mutasi dengan dukungan *enum* `transaction_type` (`income`, `expense`, `transfer`), `category_id` (*nullable* untuk transfer), dan `transfer_to_wallet_id` (*nullable*).
+* **`budgets`**: Batas anggaran bulanan dengan *partial unique index* untuk mendukung anggaran **Global** (`wallet_id IS NULL`) dan **Per-Dompet** (`wallet_id IS NOT NULL`).
 
 ---
 
-## Kontributor & Pemilik Proyek
+## 🚀 Cara Menjalankan Secara Lokal
+
+1. **Clone repositori ini**
+   ```bash
+   git clone https://github.com/farisilham7/KeesMU.git
+   cd KeesMU
+   ```
+
+2. **Install dependensi**
+   ```bash
+   npm install
+   ```
+
+3. **Konfigurasi Environment Variables**
+   Buat file `.env` di folder root proyek, lalu isi kredensial Supabase milikmu:
+   ```env
+   VITE_SUPABASE_URL=your_supabase_project_url
+   VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
+   ```
+
+4. **Jalankan server development**
+   ```bash
+   npm run dev
+   ```
+
+5. **Build untuk produksi**
+   ```bash
+   npm run build
+   ```
+
+---
+
+## 📈 Roadmap Pengembangan
+
+* [x] **v1.0.0** — Autentikasi, Multi-Wallet, Transaksi, Grafik Pengeluaran, dan Anggaran Bulanan Global.
+* [x] **v2.0.0** — Per-Wallet Dashboard, Anggaran Per-Dompet, Transfer Antar Dompet, Edit CRUD Modal, dan Search & Filter Riwayat.
+* [ ] **v2.1.0** — Export laporan keuangan bulanan ke format **CSV / PDF**.
+* [ ] **v2.2.0** — Transaksi berulang (*recurring transactions*) & mode gelap (*Dark Mode*).
+
+---
+
+## 👨‍💻 Author
 
 **Muhammad Faris Ilham**
 * GitHub: [@farisilham7](https://github.com/farisilham7)
@@ -108,6 +103,4 @@ Buka browser dan akses `http://localhost:5173`.
 
 ---
 
-<div align="center">
-  <sub>Dibangun dengan fokus pada kebersihan kode, pengalaman pengguna, dan keamanan data.</sub>
-</div>
+*Dibangun untuk membantu mengelola keuangan pribadi dengan rapi, akurat, dan tanpa ribet.*
