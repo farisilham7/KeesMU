@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { supabase } from '../services/supabaseClient';
 import { formatRupiah } from '../utils/formatRupiah';
 import ExpenseChart from '../components/ExpenseChart';
+import { exportToExcel, exportToPDF } from '../utils/exportReport';
 import {
   LogOut,
   Wallet,
@@ -16,6 +17,8 @@ import {
   Pencil,
   X,
   Search,
+  FileDown,
+  FileSpreadsheet,
 } from 'lucide-react';
 
 const NAMA_BULAN = [
@@ -43,6 +46,11 @@ export default function Dashboard({ session }) {
 
   // State untuk meringkas riwayat transaksi (default tampil 3 terbaru)
   const [showAllTx, setShowAllTx] = useState(false);
+
+  // State Ringkas Dompet & Modal Quick Search Dompet (Command Palette)
+  const [showAllWallets, setShowAllWallets] = useState(false);
+  const [isWalletSearchOpen, setIsWalletSearchOpen] = useState(false);
+  const [walletSearchQuery, setWalletSearchQuery] = useState('');
 
   // State Pencarian & Filter Riwayat Transaksi
   const [searchQuery, setSearchQuery] = useState('');
@@ -132,6 +140,19 @@ export default function Dashboard({ session }) {
     }
   }, [selectedWalletId]);
 
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsWalletSearchOpen((prev) => !prev);
+      } else if (e.key === 'Escape') {
+        setIsWalletSearchOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
   const expenseCategories = categories.filter((c) => c.type === 'expense');
   const filteredCategories = categories.filter((c) => c.type === txType);
 
@@ -143,6 +164,17 @@ export default function Dashboard({ session }) {
 
   const activeWallet = wallets.find((w) => w.id === selectedWalletId) || null;
   const getWalletName = (id) => wallets.find((w) => w.id === id)?.name || 'Dompet';
+
+  // Daftar dompet yang ditampilkan di panel "Dompet Saya"
+  // Default tampil 3 dompet pertama + dompet yang sedang AKTIF (jika di luar 3 besar)
+  const displayedWallets = showAllWallets
+    ? wallets
+    : wallets.filter((w, index) => index < 3 || w.id === selectedWalletId);
+
+  // Daftar dompet hasil pencarian di Modal Quick Search (Command Palette)
+  const quickSearchWallets = wallets.filter((w) =>
+    w.name.toLowerCase().includes(walletSearchQuery.trim().toLowerCase())
+  );
 
   // Helper hitung saldo per dompet (mendukung transfer antar dompet)
   const getWalletBalance = (wallet) => {
@@ -418,6 +450,35 @@ export default function Dashboard({ session }) {
     await supabase.auth.signOut();
   };
 
+  const periodLabel = `${NAMA_BULAN[selectedMonth - 1]} ${selectedYear}`;
+  const walletLabel = activeWallet ? activeWallet.name : 'Semua Dompet';
+
+  const handleExportExcel = () => {
+    exportToExcel({
+      transactions: filteredHistoryTransactions,
+      getWalletName,
+      periodLabel,
+      walletLabel,
+      totalIncome: monthlyIncome,
+      totalExpense: monthlyExpense,
+      displayedBalance,
+      userName,
+    });
+  };
+
+  const handleExportPDF = () => {
+    exportToPDF({
+      transactions: filteredHistoryTransactions,
+      getWalletName,
+      periodLabel,
+      walletLabel,
+      totalIncome: monthlyIncome,
+      totalExpense: monthlyExpense,
+      displayedBalance,
+      userName,
+    });
+  };
+
   return (
     <div className="min-h-screen bg-[#E8DCC8] text-[#1F2A44] pb-12">
       {/* Header */}
@@ -429,6 +490,20 @@ export default function Dashboard({ session }) {
           </div>
 
           <div className="flex items-center gap-3">
+            {/* Tombol Quick Search Dompet (Command Palette) */}
+            <button
+              type="button"
+              onClick={() => {
+                setWalletSearchQuery('');
+                setIsWalletSearchOpen(true);
+              }}
+              className="flex items-center gap-1.5 bg-[#324163] text-[#E8DCC8] text-xs sm:text-sm px-3 py-1.5 rounded-lg border border-[#C6A75E]/40 hover:border-[#C6A75E] hover:bg-[#3e5078] transition-colors cursor-pointer"
+              title="Cari & pindah dompet cepat (Ctrl + K)"
+            >
+              <Search size={14} className="text-[#C6A75E]" />
+              <span className="hidden sm:inline">Cari Dompet</span>
+            </button>
+
             {/* Filter Bulan & Tahun */}
             <select
               value={selectedMonth}
@@ -618,7 +693,7 @@ export default function Dashboard({ session }) {
               {wallets.length === 0 ? (
                 <li className="text-sm text-[#52607A] pt-2">Belum ada dompet.</li>
               ) : (
-                wallets.map((w) => {
+                displayedWallets.map((w) => {
                   const isActive = selectedWalletId === w.id;
                   return (
                     <li
@@ -664,6 +739,23 @@ export default function Dashboard({ session }) {
                 })
               )}
             </ul>
+            {wallets.length > 3 && (
+              <button
+                type="button"
+                onClick={() => setShowAllWallets(!showAllWallets)}
+                className="w-full mb-4 py-1.5 text-xs font-semibold text-[#52607A] hover:text-[#1F2A44] bg-white border border-dashed border-[#D6C7B2] hover:border-[#C6A75E] rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1"
+              >
+                {showAllWallets ? (
+                  <>
+                    Ringkas daftar dompet <ChevronUp size={14} />
+                  </>
+                ) : (
+                  <>
+                    Lihat Semua Dompet ({wallets.length}) <ChevronDown size={14} />
+                  </>
+                )}
+              </button>
+            )}
 
             <form onSubmit={handleAddWallet} className="space-y-3 pt-4 border-t border-[#D6C7B2]">
               <p className="text-xs font-semibold uppercase tracking-wide text-[#52607A]">
@@ -797,23 +889,41 @@ export default function Dashboard({ session }) {
                   )}
                 </h3>
 
-                {/* Tombol Ringkas / Tampilkan Semua di pojok kanan */}
-                {monthlyTransactions.length > 3 && (
+                <div className="flex flex-wrap items-center gap-2">
                   <button
-                    onClick={() => setShowAllTx(!showAllTx)}
-                    className="inline-flex items-center gap-1 text-xs font-semibold px-3 py-1.5 rounded-lg border border-[#D6C7B2] bg-white text-[#1F2A44] hover:border-[#C6A75E] hover:bg-[#E8DCC8]/40 transition-colors cursor-pointer"
+                    type="button"
+                    onClick={handleExportExcel}
+                    className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-emerald-600/40 bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white transition-colors cursor-pointer"
+                    title="Export ke Excel (.xlsx) siap cetak"
                   >
-                    {showAllTx ? (
-                      <>
-                        Ringkas <ChevronUp size={14} />
-                      </>
-                    ) : (
-                      <>
-                        Lihat Semua ({monthlyTransactions.length}) <ChevronDown size={14} />
-                      </>
-                    )}
+                    <FileSpreadsheet size={14} /> Excel
                   </button>
-                )}
+                  <button
+                    type="button"
+                    onClick={handleExportPDF}
+                    className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-rose-600/40 bg-rose-50 text-rose-700 hover:bg-rose-600 hover:text-white transition-colors cursor-pointer"
+                    title="Export Laporan ke PDF"
+                  >
+                    <FileDown size={14} /> PDF
+                  </button>
+
+                  {filteredHistoryTransactions.length > 3 && (
+                    <button
+                      onClick={() => setShowAllTx(!showAllTx)}
+                      className="inline-flex items-center gap-1 text-xs font-semibold px-3 py-1.5 rounded-lg border border-[#D6C7B2] bg-white text-[#1F2A44] hover:border-[#C6A75E] hover:bg-[#E8DCC8]/40 transition-colors cursor-pointer"
+                    >
+                      {showAllTx ? (
+                        <>
+                          Ringkas <ChevronUp size={14} />
+                        </>
+                      ) : (
+                        <>
+                          Lihat Semua ({filteredHistoryTransactions.length}) <ChevronDown size={14} />
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Bar Pencarian & Filter Tipe */}
@@ -1166,6 +1276,113 @@ export default function Dashboard({ session }) {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL QUICK SEARCH DOMPET / COMMAND PALETTE (Ctrl + K) */}
+      {isWalletSearchOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 backdrop-blur-sm p-4 pt-20 sm:pt-28"
+          onClick={() => setIsWalletSearchOpen(false)}
+        >
+          <div
+            className="w-full max-w-md bg-[#FBF9F5] border border-[#D6C7B2] rounded-2xl shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Input Pencarian */}
+            <div className="flex items-center gap-2.5 px-4 py-3 bg-white border-b border-[#D6C7B2]">
+              <Search size={18} className="text-[#C6A75E] shrink-0" />
+              <input
+                type="text"
+                autoFocus
+                value={walletSearchQuery}
+                onChange={(e) => setWalletSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && quickSearchWallets.length > 0) {
+                    setSelectedWalletId(quickSearchWallets[0].id);
+                    setIsWalletSearchOpen(false);
+                  }
+                }}
+                placeholder="Ketik nama dompet (misal: SeaBank, Gina)..."
+                className="w-full text-sm text-[#1F2A44] bg-transparent focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setIsWalletSearchOpen(false)}
+                className="text-[#52607A] hover:text-[#1F2A44] p-1 cursor-pointer"
+                title="Tutup (Esc)"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Daftar Hasil Pencarian */}
+            <ul className="max-h-72 overflow-y-auto p-2 space-y-1">
+              {/* Opsi Cepat: Semua Dompet (tampil saat pencarian kosong) */}
+              {!walletSearchQuery.trim() && (
+                <li
+                  onClick={() => {
+                    setSelectedWalletId(null);
+                    setIsWalletSearchOpen(false);
+                  }}
+                  className={`flex items-center justify-between px-3 py-2.5 rounded-xl cursor-pointer transition-colors ${
+                    selectedWalletId === null
+                      ? 'bg-[#C6A75E]/20 text-[#1F2A44]'
+                      : 'hover:bg-[#E8DCC8]/50'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Layers size={16} className="text-[#1F2A44]" />
+                    <span className="text-sm font-semibold">Semua Dompet (Global)</span>
+                  </div>
+                  <span className="text-xs font-medium text-[#52607A]">
+                    {formatRupiah(wallets.reduce((acc, w) => acc + getWalletBalance(w), 0))}
+                  </span>
+                </li>
+              )}
+
+              {quickSearchWallets.length === 0 ? (
+                <li className="text-center text-xs text-[#52607A] py-6">
+                  Dompet &quot;{walletSearchQuery}&quot; tidak ditemukan.
+                </li>
+              ) : (
+                quickSearchWallets.map((w) => {
+                  const isActive = selectedWalletId === w.id;
+                  return (
+                    <li
+                      key={w.id}
+                      onClick={() => {
+                        setSelectedWalletId(w.id);
+                        setIsWalletSearchOpen(false);
+                      }}
+                      className={`flex items-center justify-between px-3 py-2.5 rounded-xl cursor-pointer transition-colors ${
+                        isActive
+                          ? 'bg-[#C6A75E]/20 text-[#1F2A44] border border-[#C6A75E]/50'
+                          : 'hover:bg-[#E8DCC8]/50 border border-transparent'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold">{w.name}</span>
+                        {isActive && (
+                          <span className="text-[10px] font-bold uppercase tracking-wider bg-[#1F2A44] text-[#C6A75E] px-2 py-0.5 rounded-full">
+                            Aktif
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-xs font-medium text-[#52607A]">
+                        {formatRupiah(getWalletBalance(w))}
+                      </span>
+                    </li>
+                  );
+                })
+              )}
+            </ul>
+
+            <div className="px-4 py-2 bg-[#E8DCC8]/30 border-t border-[#D6C7B2] flex items-center justify-between text-[11px] text-[#52607A]">
+              <span>Tekan <strong>Enter</strong> untuk pilih hasil teratas</span>
+              <span><strong>Esc</strong> untuk tutup</span>
+            </div>
           </div>
         </div>
       )}
